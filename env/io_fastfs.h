@@ -8,6 +8,11 @@
 #include "rocksdb/env.h"
 #include "rocksdb/file_system.h"
 #include "rocksdb/io_status.h"
+#if USE_COROUTINES
+#include <queue>
+#include "folly/Executor.h"
+#include "util/async_file_reader.h"
+#endif  // USE_COROUTINES
 
 namespace ROCKSDB_NAMESPACE {
 
@@ -44,6 +49,29 @@ public:
   }
 };
 
+class FastHandle {
+public:
+  int fd_;
+  FSReadRequest* req_;
+  Slice* result_;
+  fs_op_context* opCtx_ = nullptr;
+  FastHandle* next = nullptr;
+  std::function<void(FSReadRequest&, void*)> cb;
+  void* cb_arg;
+  volatile bool done_ = false;
+public:
+  FastHandle(){}
+  void init(int fd, FSReadRequest* req, Slice* res,
+      std::function<void(FSReadRequest&, void*)> callback = nullptr,
+      void* arg = nullptr) {
+    this->fd_ = fd;
+    this->req_ = req;
+    this->result_ = res;
+    this->cb = callback;
+    this->cb_arg = arg;
+  }
+};
+
 class FastRandomAccessFile : public FSRandomAccessFile {
 public:
   std::string path_;
@@ -65,18 +93,6 @@ public:
   IOStatus InvalidateCache(size_t, size_t) override {
     return IOStatus::OK();
   }
-};
-
-struct FastHandle {
-  int fd_;
-  FSReadRequest* req_;
-  Slice* result_;
-  fs_op_context* opCtx_;
-  std::function<void(FSReadRequest&, void*)> cb;
-  void* cb_arg;
-  volatile bool done_;
-  FastHandle(int fd, FSReadRequest* req, Slice* result, void* privateData = nullptr)
-      : fd_(fd), req_(req), result_(result), cb_arg(privateData), done_(false) {}
 };
 
 class FastWritableFile : public FSWritableFile {
@@ -137,5 +153,38 @@ class FastFileLock : public FileLock {
 public:
   std::string path;
 };
+
+#if USE_COROUTINES
+struct FollyFuncWrapper {
+  folly::Func func;
+};
+
+class SpdkExecutor : public folly::Executor {
+private:
+  std::queue<folly::Func> que;
+  struct spdk_poller* poller = nullptr;
+
+public:
+  SpdkExecutor();
+  ~SpdkExecutor() {
+    if (poller) {
+      spdk_poller_unregister(&poller);
+    }
+  }
+
+  void add(folly::Func func) override;
+
+  int pollFuncs() {
+    if (que.empty()) {
+      return SPDK_POLLER_IDLE;
+    }
+    while (!que.empty()) {
+      que.front()();
+      que.pop();
+    }
+    return SPDK_POLLER_BUSY;
+  }
+};
+#endif  // USE_COROUTINES
 
 }  // namespace ROCKSDB_NAMESPACE

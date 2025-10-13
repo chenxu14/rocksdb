@@ -34,6 +34,7 @@
 #include "rocksdb/utilities/write_batch_with_index.h"
 #include "rocksdb/version.h"
 #include "rocksdb/wide_columns.h"
+#include "rocksdb/async_context.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define ROCKSDB_DEPRECATED_FUNC __attribute__((__deprecated__))
@@ -844,6 +845,8 @@ class DB {
         std::vector<ColumnFamilyHandle*>(keys.size(), DefaultColumnFamily()),
         keys, values);
   }
+
+  virtual void MultiGetAsync(MultiGetAsyncContext& /*context*/) {};
 
   // MultiGet for default column family
   // NOTE: virtual final => disallow override (was previously allowed)

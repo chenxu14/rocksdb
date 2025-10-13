@@ -19,6 +19,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <semaphore.h>
 #ifdef __APPLE__
 #include <mach/host_info.h>
 #include <mach/mach_host.h>
@@ -129,6 +130,7 @@ DEFINE_string(
     "compact1,"
     "waitforcompaction,"
     "multireadrandom,"
+    "multireadasync,"
     "mixgraph,"
     "readseq,"
     "readtorowcache,"
@@ -2737,6 +2739,34 @@ class Duration {
   uint64_t start_at_;
 };
 
+class Benchmark;
+
+class MultiReadRandomContext {
+public:
+  int64_t batch;
+  ThreadState* thread;
+  DB* db;
+  Benchmark* benchmark;
+  Duration duration;
+  int64_t read = 0;
+  int64_t bytes = 0;
+  int64_t num_multireads = 0;
+  int64_t found = 0;
+  sem_t sem;
+public:
+  MultiReadRandomContext(int64_t _batch, ThreadState* _thread, DB* _db,
+      Benchmark* bench, uint64_t max_seconds, int64_t max_ops)
+      : batch(_batch), thread(_thread), db(_db), benchmark(bench),
+        duration(max_seconds, max_ops) {
+    sem_init(&sem, 0, 0);
+  }
+  ~MultiReadRandomContext() {
+    sem_destroy(&sem);
+  }
+};
+
+void multiread_complete(MultiGetAsyncContext* context, int code);
+
 class Benchmark {
  private:
   std::shared_ptr<Cache> cache_;
@@ -3617,6 +3647,10 @@ class Benchmark {
         fprintf(stderr, "entries_per_batch = %" PRIi64 "\n",
                 entries_per_batch_);
         method = &Benchmark::MultiReadRandom;
+      } else if (name == "multireadasync") {
+        fprintf(stderr, "entries_per_batch = %" PRIi64 "\n",
+                entries_per_batch_);
+        method = &Benchmark::MultiReadRandomAsync;
       } else if (name == "multireadwhilewriting") {
         fprintf(stderr, "entries_per_batch = %" PRIi64 "\n",
                 entries_per_batch_);
@@ -6214,6 +6248,27 @@ class Benchmark {
     thread->stats.AddMessage(msg);
   }
 
+  void MultiReadRandomAsync(ThreadState* thread) {
+    MultiGetAsyncContext* context = new MultiGetAsyncContext(read_options_);
+
+    std::vector<std::unique_ptr<const char[]>> key_guards;
+    while (static_cast<int64_t>(context->keys.size()) < entries_per_batch_) {
+      key_guards.push_back(std::unique_ptr<const char[]>());
+      context->keys.push_back(AllocateKey(&key_guards.back()));
+    }
+    for (int64_t i = 0; i < entries_per_batch_; ++i) {
+      GenerateKeyFromInt(GetRandomKey(&thread->rand), FLAGS_num, &context->keys[i]);
+    }
+
+    DB* db = SelectDB(thread);
+    MultiReadRandomContext* randomCtx = new MultiReadRandomContext(
+        entries_per_batch_, thread, db, this, FLAGS_duration, reads_);
+    context->privateData = randomCtx;
+    context->callback = multiread_complete;
+    db->MultiGetAsync(*context);
+    sem_wait(&randomCtx->sem);
+  }
+
   // Calls MultiGet over a list of keys from a random distribution.
   // Returns the total number of keys found.
   void MultiReadRandom(ThreadState* thread) {
@@ -8659,6 +8714,51 @@ class Benchmark {
     delete backup_engine;
   }
 };
+
+void multiread_complete(MultiGetAsyncContext* context, int code) {
+  MultiReadRandomContext* randomCtx =
+      reinterpret_cast<MultiReadRandomContext*>(context->privateData);
+  if (code != 0) {
+    fprintf(stderr, "MultiGet failed: %s\n", context->stat.ToString().c_str());
+    sem_post(&randomCtx->sem);
+    delete randomCtx;
+    delete context;
+    return;
+  }
+  randomCtx->read += randomCtx->batch;
+  randomCtx->num_multireads++;
+  for (int64_t i = 0; i < randomCtx->batch; ++i) {
+    if (context->status[i].ok()) {
+      randomCtx->bytes +=
+          (context->keys[i].size() + context->values[i].size());
+      randomCtx->found++;
+    } else if (!context->status[i].IsNotFound()) {
+      fprintf(stderr, "MultiGet returned an error: %s\n",
+              context->status[i].ToString().c_str());
+      abort();
+    }
+  }
+  randomCtx->thread->stats.FinishedOps(
+      nullptr, randomCtx->db, randomCtx->batch, kRead);
+
+  if (!randomCtx->duration.Done(randomCtx->batch)) {
+    for (int64_t i = 0; i < randomCtx->batch; ++i) {
+      uint64_t key_rand = randomCtx->thread->rand.Next() % FLAGS_num;
+      randomCtx->benchmark->GenerateKeyFromInt(
+          key_rand, FLAGS_num, &context->keys[i]);
+    }
+    randomCtx->db->MultiGetAsync(*context);
+  } else {
+    char msg[100];
+    snprintf(msg, sizeof(msg), "(%" PRIu64 " of %" PRIu64 " found)",
+        randomCtx->found, randomCtx->read);
+    randomCtx->thread->stats.AddBytes(randomCtx->bytes);
+    randomCtx->thread->stats.AddMessage(msg);
+    sem_post(&randomCtx->sem);
+    delete randomCtx;
+    delete context;
+  }
+}
 
 int db_bench_tool(int argc, char** argv, ToolHooks& hooks) {
   ROCKSDB_NAMESPACE::port::InstallStackTraceHandler();

@@ -4,10 +4,6 @@
 
 #include "env/io_fastfs.h"
 #include "env/composite_env_wrapper.h"
-#if USE_COROUTINES
-#include "folly/Executor.h"
-#include "util/async_file_reader.h"
-#endif  // USE_COROUTINES
 
 namespace ROCKSDB_NAMESPACE {
 
@@ -15,6 +11,11 @@ bool g_format;
 std::string g_bdev;
 FastFS* g_fastfs = nullptr;
 struct spdk_thread *g_app_thread;
+std::vector<FastHandle>* g_handles = nullptr;
+FastHandle* g_handles_head = nullptr;
+#if USE_COROUTINES
+SpdkExecutor* g_executor = nullptr;
+#endif  // USE_COROUTINES
 volatile bool g_fastfs_ready = false;
 volatile bool g_fastfs_start_failure = false;
 
@@ -29,16 +30,38 @@ public:
 };
 thread_local ThreadCtx threadCtx;
 
+static FastHandle* allocIOHandle() {
+  FastHandle* handle = g_handles_head;
+  if (g_handles_head) {
+    g_handles_head = g_handles_head->next;
+  }
+  return handle;
+}
+
+static void freeIOHandle(FastHandle* handle) {
+  handle->next = g_handles_head;
+  g_handles_head = handle;
+}
+
 static void rocksdb_shutdown(void) {
+#if USE_COROUTINES
+  if (g_executor) {
+    delete g_executor;
+  }
+#endif  // USE_COROUTINES
   if (g_fastfs) {
     g_fastfs->unmount();
     SPDK_NOTICELOG("unmount fastfs successfuly.\n");
     g_fastfs = nullptr;
   }
+  if (g_handles) {
+    delete g_handles;
+  }
   spdk_app_stop(0);
 }
 
-static void rocksdb_event_cb(enum spdk_bdev_event_type type, struct spdk_bdev*, void*) {
+static void rocksdb_event_cb(
+    enum spdk_bdev_event_type type, struct spdk_bdev*, void*) {
   SPDK_NOTICELOG("Unsupported bdev event: type %d\n", type);
 }
 
@@ -51,6 +74,16 @@ static void mount_complete(FastFS* fastfs, int code) {
   SPDK_NOTICELOG("mount fastfs successfuly.\n");
   g_app_thread = spdk_get_thread();
   g_fastfs = fastfs;
+  // init obj pool
+  g_handles = new std::vector<FastHandle>(DEFAULT_POOL_SIZE);
+  for (uint64_t i = 0; i < g_handles->size() - 1; i++) {
+    (*g_handles)[i].next = &(*g_handles)[i + 1];
+  }
+  g_handles_head = &(*g_handles)[0];
+  // init executor
+#if USE_COROUTINES
+  g_executor = new SpdkExecutor();
+#endif  // USE_COROUTINES
   __sync_synchronize();
   g_fastfs_ready = true;
 }
@@ -191,7 +224,6 @@ static void fastfs_close_random(void* arg) {
 static void random_read_complete(void* arg, int code) {
   FastHandle* info = reinterpret_cast<FastHandle*>(arg);
   ReadContext* readCtx = reinterpret_cast<ReadContext*>(info->opCtx_->private_data);
-  g_fastfs->freeFsOp(info->opCtx_);
   if (code != 0) {
     SPDK_ERRLOG("random read failed: %d\n", code);
     info->req_->status = IOStatus::IOError();
@@ -206,9 +238,11 @@ static void random_read_complete(void* arg, int code) {
       AsyncFileReader* reader = reinterpret_cast<AsyncFileReader*>(info->cb_arg);
       reader->IOComplete();
     }
-    delete info;
+    g_fastfs->freeFsOp(info->opCtx_);
+    freeIOHandle(info);
     return;
   }
+  g_fastfs->freeFsOp(info->opCtx_);
   __sync_synchronize();
   info->done_ = true;
 }
@@ -231,11 +265,16 @@ static void fastfs_random_read(void* arg) {
 IOStatus FastRandomAccessFile::Read(
     uint64_t offset, size_t n, const IOOptions&, Slice* result,
     char* scratch, IODebugContext*) const {
+  if (spdk_get_thread() == g_app_thread) {
+    return IOStatus::NotSupported(
+        "Reactor thread can only execute asynchronous calls.");
+  }
   FSReadRequest req;
   req.offset = offset;
   req.len = n;
   req.scratch = scratch;
-  FastHandle info(fd_, &req, result);
+  FastHandle info;
+  info.init(fd_, &req, result);
   spdk_thread_send_msg(g_app_thread, fastfs_random_read, &info);
   while (!info.done_);
   return req.status;
@@ -244,8 +283,8 @@ IOStatus FastRandomAccessFile::Read(
 IOStatus FastRandomAccessFile::MultiReadAsync(
     FSReadRequest* reqs, size_t num_reqs, void* ctx) {
   for (size_t i = 0; i < num_reqs; ++i) {
-    FastHandle* info = new FastHandle(fd_, &reqs[i], &reqs[i].result, ctx);
-    info->cb = nullptr;
+    FastHandle* info = allocIOHandle();
+    info->init(fd_, &reqs[i], &reqs[i].result, nullptr/*cb*/, ctx);
     fastfs_random_read(info);
   }
   return IOStatus::OK();
@@ -254,9 +293,9 @@ IOStatus FastRandomAccessFile::MultiReadAsync(
 IOStatus FastRandomAccessFile::ReadAsync(
     FSReadRequest& req, const IOOptions& /*opts*/,
     std::function<void(FSReadRequest&, void*)> cb, void* cb_arg,
-    void** /*io_handle*/, IOHandleDeleter* /*del_fn*/, IODebugContext* /*dbg*/) {
-  FastHandle* info = new FastHandle(fd_, &req, &req.result, cb_arg);
-  info->cb = cb;
+    void** /*io_handle*/, IOHandleDeleter*, IODebugContext*) {
+  FastHandle* info = allocIOHandle();
+  info->init(fd_, &req, &req.result, cb, cb_arg);
   fastfs_random_read(info);
   return IOStatus::OK();
 }
@@ -840,14 +879,6 @@ public:
     }
   }
 
-  IOStatus Poll(std::vector<void*>& io_handles, size_t /*size*/) override {
-    for (size_t i = 0; i < io_handles.size(); i++) {
-      FastHandle* info = reinterpret_cast<FastHandle*>(io_handles[i]);
-      while (!info->done_);
-    }
-    return IOStatus::OK();
-  }
-
   void SupportedOps(int64_t& supported_ops) override {
     supported_ops = 0;
     supported_ops |= (1 << FSSupportedOps::kAsyncIO);
@@ -876,35 +907,35 @@ private:
 };
 
 #if USE_COROUTINES
-struct FollyFuncWrapper {
-  folly::Func func;
-};
+static int fastfs_poll_funcs(void *arg) {
+  SpdkExecutor* executor = reinterpret_cast<SpdkExecutor*>(arg);
+  return executor->pollFuncs();
+}
 
-class SpdkExecutor : public folly::Executor {
-public:
-  void add(folly::Func func) override {
-    if (spdk_get_thread() == g_app_thread) {
-      func();
-    } else {
-      auto* funcWrapper = new FollyFuncWrapper{std::move(func)};
-      spdk_msg_fn spdkFunc = [](void* ctx) {
-        auto* wrapper = static_cast<FollyFuncWrapper*>(ctx);
-        wrapper->func();
-        delete wrapper;
-      };
-      spdk_thread_send_msg(g_app_thread, spdkFunc, funcWrapper);
-    }
+static void fastfs_exec_func(void* arg) {
+  auto* wrapper = reinterpret_cast<FollyFuncWrapper*>(arg);
+  wrapper->func();
+  delete wrapper;
+}
+
+SpdkExecutor::SpdkExecutor() {
+  poller = SPDK_POLLER_REGISTER(fastfs_poll_funcs, this, 0);
+}
+
+void SpdkExecutor::add(folly::Func func) {
+  if (spdk_get_thread() == g_app_thread) {
+    que.push(std::move(func));
+  } else {
+    auto* funcWrapper = new FollyFuncWrapper{std::move(func)};
+    spdk_thread_send_msg(g_app_thread, fastfs_exec_func, funcWrapper);
   }
-};
+}
 #endif  // USE_COROUTINES
 
 class FastFSEnv : public CompositeEnvWrapper {
 private:
   pthread_t reactor_;
   std::string conf_;
-#if USE_COROUTINES
-  SpdkExecutor* executor_ = nullptr;
-#endif  // USE_COROUTINES
 
 public:
   FastFSEnv(Env* base, std::shared_ptr<FileSystem> fs, const std::string& conf)
@@ -917,11 +948,6 @@ public:
     // opts->tpoint_group_mask = "0x80";
     pthread_create(&reactor_, NULL, &fastfs_init, opts);
     while (!g_fastfs_ready && !g_fastfs_start_failure);
-#if USE_COROUTINES
-    if (g_fastfs_ready) {
-    	executor_ = new SpdkExecutor();
-    }
-#endif  // USE_COROUTINES
   }
 
   virtual ~FastFSEnv() {
@@ -934,7 +960,7 @@ public:
 
 #if USE_COROUTINES
   folly::Executor* GetTaskExecutor() const override {
-    return executor_;
+    return g_executor;
   }
 #endif  // USE_COROUTINES
 };

@@ -924,8 +924,8 @@ class Version {
            SequenceNumber* seq = nullptr, ReadCallback* callback = nullptr,
            bool* is_blob = nullptr, bool do_merge = true);
 
-  void MultiGet(const ReadOptions&, MultiGetRange* range,
-                ReadCallback* callback = nullptr);
+  DECLARE_SYNC_AND_ASYNC(void, MultiGet,
+      const ReadOptions&, MultiGetRange* range, ReadCallback* callback = nullptr);
 
   // Interprets blob_index_slice as a blob reference, and (assuming the
   // corresponding blob file is part of this Version) retrieves the blob and
@@ -1101,7 +1101,7 @@ class Version {
 #ifdef USE_COROUTINES
   // MultiGet using async IO to read data blocks from SST files in parallel
   // within and across levels
-  Status MultiGetAsync(
+  folly::coro::Task<Status> MultiGetAsync(
       const ReadOptions& options, MultiGetRange* range,
       std::unordered_map<uint64_t, BlobReadContexts>* blob_ctxs);
 

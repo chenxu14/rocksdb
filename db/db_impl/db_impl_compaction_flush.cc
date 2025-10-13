@@ -372,7 +372,9 @@ Status DBImpl::FlushMemTableToOutputFile(
       // TODO (PR7798).  We should only add the file to the FileManager if it
       // exists. Otherwise, some tests may fail.  Ignore the error in the
       // interim.
+      mutex_.Unlock(); // avoid IO with lock
       sfm->OnAddFile(file_path).PermitUncheckedError();
+      mutex_.Lock();
       if (sfm->IsMaxAllowedSpaceReached()) {
         Status new_bg_error =
             Status::SpaceLimit("Max allowed space was reached");
