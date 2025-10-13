@@ -1911,6 +1911,10 @@ Env* NewMemEnv(Env* base_env);
 // This is a factory method for TimedEnv defined in utilities/env_timed.cc.
 Env* NewTimedEnv(Env* base_env);
 
+// Returns a new environment that is used for FastFS environment.
+Env* NewFastFSEnv(Env* base, const std::string& dir, const std::string& conf,
+    const std::string& bdev, bool format);
+
 // Returns an instance of logger that can be used for storing informational
 // messages.
 // This is a factory method for EnvLogger declared in logging/env_logging.h

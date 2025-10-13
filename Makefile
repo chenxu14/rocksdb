@@ -207,6 +207,14 @@ ifeq ($(COERCE_CONTEXT_SWITCH), 1)
 OPT += -DCOERCE_CONTEXT_SWITCH
 endif
 
+SPDK_ROOT_DIR := /chenxu14/workspace/spdk
+FASTFS_ROOT_DIR := /chenxu14/workspace/FastFS
+PLATFORM_CXXFLAGS += -I$(FASTFS_ROOT_DIR)
+PLATFORM_CXXFLAGS += -I$(SPDK_ROOT_DIR)/include
+PLATFORM_LDFLAGS += -L$(FASTFS_ROOT_DIR)/core -lfastfs
+PLATFORM_LDFLAGS += -L$(SPDK_ROOT_DIR)/build/lib -Wl,--whole-archive -Wl,--no-as-needed -lspdk_bdev_malloc -lspdk_bdev_null -lspdk_bdev_nvme -lspdk_bdev_passthru -lspdk_bdev_lvol -lspdk_bdev_raid -lspdk_bdev_error -lspdk_bdev_gpt -lspdk_bdev_split -lspdk_bdev_delay -lspdk_bdev_zone_block -lspdk_blobfs_bdev -lspdk_blobfs -lspdk_blob_bdev -lspdk_lvol -lspdk_blob -lspdk_nvme -lspdk_bdev_aio -lspdk_bdev_ftl -lspdk_ftl -lspdk_bdev_virtio -lspdk_virtio -lspdk_vfio_user -lspdk_accel_ioat -lspdk_ioat -lspdk_scheduler_dynamic -lspdk_env_dpdk -lspdk_scheduler_dpdk_governor -lspdk_scheduler_gscheduler -lspdk_sock_posix -lspdk_event -lspdk_event_bdev -lspdk_bdev -lspdk_notify -lspdk_dma -lspdk_event_accel -lspdk_accel -lspdk_event_vmd -lspdk_vmd -lspdk_event_sock -lspdk_init -lspdk_thread -lspdk_trace -lspdk_sock -lspdk_rpc -lspdk_jsonrpc -lspdk_json -lspdk_util -lspdk_log -Wl,--no-whole-archive
+PLATFORM_LDFLAGS += -L$(SPDK_ROOT_DIR)/dpdk/build/lib -Wl,--no-as-needed -lrte_bus_pci -lrte_cryptodev -lrte_dmadev -lrte_eal -lrte_ethdev -lrte_hash -lrte_kvargs -lrte_mbuf -lrte_mempool -lrte_mempool_ring -lrte_net -lrte_pci -lrte_power -lrte_rcu -lrte_ring -lrte_telemetry -lrte_vhost -Wl,-as-needed
+
 #-----------------------------------------------
 include src.mk
 

@@ -1406,6 +1406,11 @@ DEFINE_int32(simulate_hybrid_hdd_multipliers, 1,
              "are simulated.");
 DEFINE_bool(simulate_hdd, false, "Simulate read/write latency on HDD.");
 
+DEFINE_bool(fastfs, false, "use FastFS storage backend.");
+DEFINE_bool(fastfs_format, true, "format fastfs before mount.");
+DEFINE_string(spdk_conf, "", "SPDK configuration file.");
+DEFINE_string(spdk_bdev, "", "SPDK bdev name.");
+
 DEFINE_int64(
     preclude_last_level_data_seconds, 0,
     "Preclude the latest data from the last level. (Used for tiered storage)");
@@ -8739,6 +8744,9 @@ int db_bench_tool(int argc, char** argv, ToolHooks& hooks) {
             int{FLAGS_simulate_hybrid_hdd_multipliers},
             /*is_full_fs_warm=*/FLAGS_simulate_hdd));
     FLAGS_env = composite_env.get();
+  } else if (FLAGS_fastfs) {
+    FLAGS_env = rocksdb::NewFastFSEnv(FLAGS_env,
+        FLAGS_db, FLAGS_spdk_conf, FLAGS_spdk_bdev, FLAGS_fastfs_format);
   }
 
   // Let -readonly imply -use_existing_db
@@ -8806,8 +8814,13 @@ int db_bench_tool(int argc, char** argv, ToolHooks& hooks) {
     exit(1);
   }
 
-  ROCKSDB_NAMESPACE::Benchmark benchmark;
-  benchmark.Run(hooks);
+  ROCKSDB_NAMESPACE::Benchmark* benchmark = new ROCKSDB_NAMESPACE::Benchmark;
+  benchmark->Run(hooks);
+  delete benchmark;
+
+  if (FLAGS_fastfs) {
+    delete FLAGS_env;
+  }
 
   if (FLAGS_print_malloc_stats) {
     std::string stats_string;
