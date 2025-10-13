@@ -9,7 +9,6 @@ namespace ROCKSDB_NAMESPACE {
 
 bool g_format;
 std::string g_bdev;
-std::string g_db_home;
 FastFS* g_fastfs = nullptr;
 struct spdk_thread *g_app_thread;
 volatile bool g_fastfs_ready = false;
@@ -186,7 +185,7 @@ static void fastfs_close_random(void* arg) {
 }
 
 static void random_read_complete(void* arg, int code) {
-  RandomContext* info = reinterpret_cast<RandomContext*>(arg);
+  FastHandle* info = reinterpret_cast<FastHandle*>(arg);
   ReadContext* readCtx = reinterpret_cast<ReadContext*>(info->opCtx_->private_data);
   g_fastfs->freeFsOp(info->opCtx_);
   if (code != 0) {
@@ -200,7 +199,7 @@ static void random_read_complete(void* arg, int code) {
 }
 
 static void fastfs_random_read(void* arg) {
-  RandomContext* info = reinterpret_cast<RandomContext*>(arg);
+  FastHandle* info = reinterpret_cast<FastHandle*>(arg);
   fs_op_context* opCtx = g_fastfs->allocFsOp();
   info->opCtx_ = opCtx;
   ReadContext* readCtx = new (opCtx->private_data) ReadContext();
@@ -217,10 +216,26 @@ static void fastfs_random_read(void* arg) {
 IOStatus FastRandomAccessFile::Read(
     uint64_t offset, size_t n, const IOOptions&, Slice* result,
     char* scratch, IODebugContext*) const {
-  RandomContext info(fd_, offset, n, result, scratch);
+  FastHandle info(fd_, offset, n, result, scratch);
   spdk_thread_send_msg(g_app_thread, fastfs_random_read, &info);
   while (!info.done_);
   return info.result_ ? IOStatus::OK() : IOStatus::IOError();
+}
+
+IOStatus FastRandomAccessFile::ReadAsync(
+    FSReadRequest& req, const IOOptions& /*opts*/,
+    std::function<void(FSReadRequest&, void*)> /*cb*/, void* /*cb_arg*/,
+    void** io_handle, IOHandleDeleter* del_fn, IODebugContext* /*dbg*/) {
+  FastHandle* info = new FastHandle(
+      fd_, req.offset, req.len, &req.result, req.scratch);
+  IOHandleDeleter deletefn = [](void* args) -> void {
+    delete (static_cast<FastHandle*>(args));
+    args = nullptr;
+  };
+  *io_handle = static_cast<void*>(info);
+  *del_fn = deletefn;
+  spdk_thread_send_msg(g_app_thread, fastfs_random_read, info);
+  return IOStatus::OK();
 }
 
 FastRandomAccessFile::~FastRandomAccessFile() {
@@ -802,6 +817,19 @@ public:
     }
   }
 
+  IOStatus Poll(std::vector<void*>& io_handles, size_t /*size*/) override {
+    for (size_t i = 0; i < io_handles.size(); i++) {
+      FastHandle* info = reinterpret_cast<FastHandle*>(io_handles[i]);
+      while (!info->done_);
+    }
+    return IOStatus::OK();
+  }
+
+  void SupportedOps(int64_t& supported_ops) override {
+    supported_ops = 0;
+    supported_ops |= (1 << FSSupportedOps::kAsyncIO);
+  }
+
 private:
   template<typename Func, typename... Args>
   inline IOStatus fastfsOp(Func func, const std::string& path, void* privateData) {
@@ -848,11 +876,10 @@ public:
   }
 };
 
-Env* NewFastFSEnv(Env* base, const std::string& dir, const std::string& conf,
-    const std::string& bdev, bool format) {
+Env* NewFastFSEnv(
+    Env* base, const std::string& conf, const std::string& bdev, bool format) {
   g_bdev = bdev;
   g_format = format;
-  g_db_home = dir;
   auto fs = std::make_shared<FastFileSystem>();
   FastFSEnv* env =  new FastFSEnv(base, fs, conf);
   if (g_fastfs_start_failure) {

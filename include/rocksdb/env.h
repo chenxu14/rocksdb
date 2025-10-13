@@ -1912,8 +1912,8 @@ Env* NewMemEnv(Env* base_env);
 Env* NewTimedEnv(Env* base_env);
 
 // Returns a new environment that is used for FastFS environment.
-Env* NewFastFSEnv(Env* base, const std::string& dir, const std::string& conf,
-    const std::string& bdev, bool format);
+Env* NewFastFSEnv(
+    Env* base, const std::string& conf, const std::string& bdev, bool format);
 
 // Returns an instance of logger that can be used for storing informational
 // messages.

@@ -8745,8 +8745,8 @@ int db_bench_tool(int argc, char** argv, ToolHooks& hooks) {
             /*is_full_fs_warm=*/FLAGS_simulate_hdd));
     FLAGS_env = composite_env.get();
   } else if (FLAGS_fastfs) {
-    FLAGS_env = rocksdb::NewFastFSEnv(FLAGS_env,
-        FLAGS_db, FLAGS_spdk_conf, FLAGS_spdk_bdev, FLAGS_fastfs_format);
+    FLAGS_env = rocksdb::NewFastFSEnv(
+        FLAGS_env, FLAGS_spdk_conf, FLAGS_spdk_bdev, FLAGS_fastfs_format);
   }
 
   // Let -readonly imply -use_existing_db

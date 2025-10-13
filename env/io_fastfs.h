@@ -56,12 +56,16 @@ public:
   IOStatus Read(uint64_t offset, size_t n, const IOOptions& opts, Slice* result,
       char* scratch, IODebugContext* dbg) const override;
 
+  IOStatus ReadAsync(FSReadRequest& req, const IOOptions& opts,
+      std::function<void(FSReadRequest&, void*)> cb, void* cb_arg,
+      void** io_handle, IOHandleDeleter* del_fn, IODebugContext* dbg);
+
   IOStatus InvalidateCache(size_t, size_t) override {
     return IOStatus::OK();
   }
 };
 
-struct RandomContext {
+struct FastHandle {
   int fd_;
   uint64_t offset_;
   uint32_t len_;
@@ -69,7 +73,7 @@ struct RandomContext {
   char* scratch_;
   fs_op_context* opCtx_;
   volatile bool done_;
-  RandomContext(int fd, uint64_t off, size_t n, Slice* res, char* scratch)
+  FastHandle(int fd, uint64_t off, size_t n, Slice* res, char* scratch)
       : fd_(fd), offset_(off), len_(n), result_(res), scratch_(scratch), done_(false) {}
 };
 

@@ -2510,13 +2510,13 @@ CXX_M_FLAGS = $(filter -m%, $(CXXFLAGS))
 build_folly:
 	FOLLY_INST_PATH=`cd third-party/folly; $(PYTHON) build/fbcode_builder/getdeps.py show-inst-dir`; \
 	if [ "$$FOLLY_INST_PATH" ]; then \
-		rm -rf $${FOLLY_INST_PATH}/../../*; \
+		rm -rf $${FOLLY_INST_PATH}/../*; \
 	else \
 		echo "Please run checkout_folly first"; \
 		false; \
 	fi
 	cd third-party/folly && \
-		CXXFLAGS=" $(CXX_M_FLAGS) -DHAVE_CXX11_ATOMIC " $(PYTHON) build/fbcode_builder/getdeps.py build --no-tests
+		CXXFLAGS=" $(CXX_M_FLAGS) -DHAVE_CXX11_ATOMIC " $(PYTHON) build/fbcode_builder/getdeps.py build --build-type=Release --no-tests
 
 # ---------------------------------------------------------------------------
 #   Build size testing
