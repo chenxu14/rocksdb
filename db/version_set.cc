@@ -3027,10 +3027,13 @@ Status Version::MultiGetAsync(
       if (mget_tasks.size() > 0) {
         assert(waiting.size());
         RecordTick(db_statistics_, MULTIGET_COROUTINE_COUNT, mget_tasks.size());
+        folly::Executor* executor = env_->GetTaskExecutor();
+        if (!executor) {
+          executor = &range->context()->executor();
+        }
         // Collect all results so far
         std::vector<Status> statuses = folly::coro::blockingWait(
-            folly::coro::collectAllRange(std::move(mget_tasks))
-                .scheduleOn(&range->context()->executor()));
+            folly::coro::collectAllRange(std::move(mget_tasks)).scheduleOn(executor));
         mget_tasks.clear();
         if (s.ok()) {
           for (Status stat : statuses) {

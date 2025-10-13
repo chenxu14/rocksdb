@@ -16,7 +16,21 @@ bool AsyncFileReader::MultiReadAsyncImpl(ReadAwaiter* awaiter) {
   if (!head_) {
     head_ = awaiter;
   }
-  num_reqs_ += awaiter->num_reqs_;
+
+  if (fs_->IsInstanceOf("fastfs")) {
+    for (size_t i = 0; i < awaiter->num_reqs_; ++i) {
+      awaiter->file_->ReadAsync(
+          awaiter->read_reqs_[i], awaiter->opts_,
+          [](FSReadRequest& /*req*/, void* cb_arg) {
+            AsyncFileReader* reader = reinterpret_cast<AsyncFileReader*>(cb_arg);
+            reader->IOComplete();
+          },
+		  &awaiter->reader_/*cb_arg*/,
+          nullptr/*io_handle*/, nullptr/*del_fn*/, nullptr);
+    }
+    return true;
+  }
+
   awaiter->io_handle_.resize(awaiter->num_reqs_);
   awaiter->del_fn_.resize(awaiter->num_reqs_);
   for (size_t i = 0; i < awaiter->num_reqs_; ++i) {
@@ -80,5 +94,21 @@ void AsyncFileReader::Wait() {
   RecordInHistogram(stats_, MULTIGET_IO_BATCH_SIZE, num_reqs_);
   num_reqs_ = 0;
 }
+
+void AsyncFileReader::IOComplete() {
+  if (--num_reqs_ == 0) {
+    ReadAwaiter* waiter;
+    do {
+      waiter = head_;
+      if (!waiter) {
+        break;
+      }
+      head_ = waiter->next_;
+      waiter->awaiting_coro_.resume();
+    } while (waiter != tail_);
+    head_ = tail_ = nullptr;
+  }
+}
+
 }  // namespace ROCKSDB_NAMESPACE
 #endif  // USE_COROUTINES

@@ -67,14 +67,14 @@ public:
 
 struct FastHandle {
   int fd_;
-  uint64_t offset_;
-  uint32_t len_;
+  FSReadRequest* req_;
   Slice* result_;
-  char* scratch_;
   fs_op_context* opCtx_;
+  std::function<void(FSReadRequest&, void*)> cb;
+  void* cb_arg;
   volatile bool done_;
-  FastHandle(int fd, uint64_t off, size_t n, Slice* res, char* scratch)
-      : fd_(fd), offset_(off), len_(n), result_(res), scratch_(scratch), done_(false) {}
+  FastHandle(int fd, FSReadRequest* req, Slice* result, void* privateData = nullptr)
+      : fd_(fd), req_(req), result_(result), cb_arg(privateData), done_(false) {}
 };
 
 class FastWritableFile : public FSWritableFile {

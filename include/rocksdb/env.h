@@ -32,6 +32,10 @@
 #include "rocksdb/thread_status.h"
 #include "rocksdb/types.h"
 
+#if USE_COROUTINES
+#include "folly/Executor.h"
+#endif  // USE_COROUTINES
+
 #ifdef _WIN32
 // Windows API macro interference
 #undef DeleteFile
@@ -673,6 +677,10 @@ class Env : public Customizable {
   }
 
   virtual void SanitizeEnvOptions(EnvOptions* /*env_opts*/) const {}
+
+#if USE_COROUTINES
+  virtual folly::Executor* GetTaskExecutor() const { return nullptr; }
+#endif  // USE_COROUTINES
 
   // Get the FileSystem implementation this Env was constructed with. It
   // could be a fully implemented one, or a wrapper class around the Env

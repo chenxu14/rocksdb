@@ -4,6 +4,9 @@
 
 #include "env/io_fastfs.h"
 #include "env/composite_env_wrapper.h"
+#if USE_COROUTINES
+#include "folly/Executor.h"
+#endif  // USE_COROUTINES
 
 namespace ROCKSDB_NAMESPACE {
 
@@ -190,9 +193,15 @@ static void random_read_complete(void* arg, int code) {
   g_fastfs->freeFsOp(info->opCtx_);
   if (code != 0) {
     SPDK_ERRLOG("random read failed: %d\n", code);
-    info->result_ = nullptr;
+    info->req_->status = IOStatus::IOError();
   } else {
+    info->req_->status = IOStatus::OK();
     *(info->result_) = Slice(readCtx->read_buff, readCtx->count);
+  }
+  if (info->cb_arg) { // async read case
+    info->cb(*info->req_, info->cb_arg);
+    delete info;
+    return;
   }
   __sync_synchronize();
   info->done_ = true;
@@ -205,9 +214,9 @@ static void fastfs_random_read(void* arg) {
   ReadContext* readCtx = new (opCtx->private_data) ReadContext();
   readCtx->fd = info->fd_;
   readCtx->pread = true;
-  readCtx->offset = info->offset_;
-  readCtx->count = info->len_;
-  readCtx->read_buff = info->scratch_;
+  readCtx->offset = info->req_->offset;
+  readCtx->count = info->req_->len;
+  readCtx->read_buff = info->req_->scratch;
   opCtx->callback = random_read_complete;
   opCtx->cb_args = info;
   g_fastfs->read(*opCtx);
@@ -216,25 +225,23 @@ static void fastfs_random_read(void* arg) {
 IOStatus FastRandomAccessFile::Read(
     uint64_t offset, size_t n, const IOOptions&, Slice* result,
     char* scratch, IODebugContext*) const {
-  FastHandle info(fd_, offset, n, result, scratch);
+  FSReadRequest req;
+  req.offset = offset;
+  req.len = n;
+  req.scratch = scratch;
+  FastHandle info(fd_, &req, result);
   spdk_thread_send_msg(g_app_thread, fastfs_random_read, &info);
   while (!info.done_);
-  return info.result_ ? IOStatus::OK() : IOStatus::IOError();
+  return req.status;
 }
 
 IOStatus FastRandomAccessFile::ReadAsync(
     FSReadRequest& req, const IOOptions& /*opts*/,
-    std::function<void(FSReadRequest&, void*)> /*cb*/, void* /*cb_arg*/,
-    void** io_handle, IOHandleDeleter* del_fn, IODebugContext* /*dbg*/) {
-  FastHandle* info = new FastHandle(
-      fd_, req.offset, req.len, &req.result, req.scratch);
-  IOHandleDeleter deletefn = [](void* args) -> void {
-    delete (static_cast<FastHandle*>(args));
-    args = nullptr;
-  };
-  *io_handle = static_cast<void*>(info);
-  *del_fn = deletefn;
-  spdk_thread_send_msg(g_app_thread, fastfs_random_read, info);
+    std::function<void(FSReadRequest&, void*)> cb, void* cb_arg,
+    void** /*io_handle*/, IOHandleDeleter* /*del_fn*/, IODebugContext* /*dbg*/) {
+  FastHandle* info = new FastHandle(fd_, &req, &req.result, cb_arg);
+  info->cb = cb;
+  fastfs_random_read(info);
   return IOStatus::OK();
 }
 
@@ -852,10 +859,36 @@ private:
   }
 };
 
+#if USE_COROUTINES
+struct FollyFuncWrapper {
+  folly::Func func;
+};
+
+class SpdkExecutor : public folly::Executor {
+public:
+  void add(folly::Func func) override {
+    if (spdk_get_thread() == g_app_thread) {
+      func();
+    } else {
+      auto* funcWrapper = new FollyFuncWrapper{std::move(func)};
+      spdk_msg_fn spdkFunc = [](void* ctx) {
+        auto* wrapper = static_cast<FollyFuncWrapper*>(ctx);
+        wrapper->func();
+        delete wrapper;
+      };
+      spdk_thread_send_msg(g_app_thread, spdkFunc, funcWrapper);
+    }
+  }
+};
+#endif  // USE_COROUTINES
+
 class FastFSEnv : public CompositeEnvWrapper {
 private:
   pthread_t reactor_;
   std::string conf_;
+#if USE_COROUTINES
+  SpdkExecutor* executor_ = nullptr;
+#endif  // USE_COROUTINES
 
 public:
   FastFSEnv(Env* base, std::shared_ptr<FileSystem> fs, const std::string& conf)
@@ -868,12 +901,26 @@ public:
     // opts->tpoint_group_mask = "0x80";
     pthread_create(&reactor_, NULL, &fastfs_init, opts);
     while (!g_fastfs_ready && !g_fastfs_start_failure);
+#if USE_COROUTINES
+    if (g_fastfs_ready) {
+    	executor_ = new SpdkExecutor();
+    }
+#endif  // USE_COROUTINES
   }
 
   virtual ~FastFSEnv() {
     spdk_app_start_shutdown();
     pthread_join(reactor_, NULL);
   }
+
+  static const char* kClassName() { return "FastFSEnv"; }
+  const char* Name() const override { return kClassName(); }
+
+#if USE_COROUTINES
+  folly::Executor* GetTaskExecutor() const override {
+    return executor_;
+  }
+#endif  // USE_COROUTINES
 };
 
 Env* NewFastFSEnv(
@@ -881,7 +928,7 @@ Env* NewFastFSEnv(
   g_bdev = bdev;
   g_format = format;
   auto fs = std::make_shared<FastFileSystem>();
-  FastFSEnv* env =  new FastFSEnv(base, fs, conf);
+  FastFSEnv* env = new FastFSEnv(base, fs, conf);
   if (g_fastfs_start_failure) {
     delete env;
     return nullptr;

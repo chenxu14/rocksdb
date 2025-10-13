@@ -37,9 +37,12 @@ class AsyncFileReader {
                                             FSReadRequest* read_reqs,
                                             size_t num_reqs,
                                             AlignedBuf* aligned_buf) noexcept {
+    num_reqs_ += num_reqs;
     return ReadOperation<ReadAwaiter>{*this,     file,     opts,
                                       read_reqs, num_reqs, aligned_buf};
   }
+
+  void IOComplete();
 
  private:
   friend SingleThreadExecutor;
