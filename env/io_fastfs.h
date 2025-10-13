@@ -56,6 +56,8 @@ public:
   IOStatus Read(uint64_t offset, size_t n, const IOOptions& opts, Slice* result,
       char* scratch, IODebugContext* dbg) const override;
 
+  IOStatus MultiReadAsync(FSReadRequest* reqs, size_t num_reqs, void* ctx);
+
   IOStatus ReadAsync(FSReadRequest& req, const IOOptions& opts,
       std::function<void(FSReadRequest&, void*)> cb, void* cb_arg,
       void** io_handle, IOHandleDeleter* del_fn, IODebugContext* dbg);

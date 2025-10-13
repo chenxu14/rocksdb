@@ -2930,7 +2930,7 @@ Status Version::ProcessBatch(
 
       if (waiting.empty() && to_process.empty() &&
           !fp.RemainingOverlapInLevel() && leftover.empty() &&
-          mget_tasks.empty()) {
+          mget_tasks.empty() && !env_->GetFileSystem()->IsInstanceOf("fastfs")) {
         // All keys are in one SST file, so take the fast path
         s = MultiGetFromSST(read_options, file_range, fp.GetHitFileLevel(),
                             skip_filters, skip_range_deletions, f, *blob_ctxs,

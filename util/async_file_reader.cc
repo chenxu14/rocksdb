@@ -6,6 +6,7 @@
 //
 #if USE_COROUTINES
 #include "util/async_file_reader.h"
+#include "env/io_fastfs.h"
 
 namespace ROCKSDB_NAMESPACE {
 bool AsyncFileReader::MultiReadAsyncImpl(ReadAwaiter* awaiter) {
@@ -18,16 +19,10 @@ bool AsyncFileReader::MultiReadAsyncImpl(ReadAwaiter* awaiter) {
   }
 
   if (fs_->IsInstanceOf("fastfs")) {
-    for (size_t i = 0; i < awaiter->num_reqs_; ++i) {
-      awaiter->file_->ReadAsync(
-          awaiter->read_reqs_[i], awaiter->opts_,
-          [](FSReadRequest& /*req*/, void* cb_arg) {
-            AsyncFileReader* reader = reinterpret_cast<AsyncFileReader*>(cb_arg);
-            reader->IOComplete();
-          },
-		  &awaiter->reader_/*cb_arg*/,
-          nullptr/*io_handle*/, nullptr/*del_fn*/, nullptr);
-    }
+    FastRandomAccessFile* file = reinterpret_cast<FastRandomAccessFile*>(
+        awaiter->file_->file());
+    file->MultiReadAsync(
+        awaiter->read_reqs_, awaiter->num_reqs_, &awaiter->reader_);
     return true;
   }
 

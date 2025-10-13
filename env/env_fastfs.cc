@@ -6,6 +6,7 @@
 #include "env/composite_env_wrapper.h"
 #if USE_COROUTINES
 #include "folly/Executor.h"
+#include "util/async_file_reader.h"
 #endif  // USE_COROUTINES
 
 namespace ROCKSDB_NAMESPACE {
@@ -199,7 +200,12 @@ static void random_read_complete(void* arg, int code) {
     *(info->result_) = Slice(readCtx->read_buff, readCtx->count);
   }
   if (info->cb_arg) { // async read case
-    info->cb(*info->req_, info->cb_arg);
+    if (info->cb) {
+      info->cb(*info->req_, info->cb_arg);
+    } else { // async multiread
+      AsyncFileReader* reader = reinterpret_cast<AsyncFileReader*>(info->cb_arg);
+      reader->IOComplete();
+    }
     delete info;
     return;
   }
@@ -233,6 +239,16 @@ IOStatus FastRandomAccessFile::Read(
   spdk_thread_send_msg(g_app_thread, fastfs_random_read, &info);
   while (!info.done_);
   return req.status;
+}
+
+IOStatus FastRandomAccessFile::MultiReadAsync(
+    FSReadRequest* reqs, size_t num_reqs, void* ctx) {
+  for (size_t i = 0; i < num_reqs; ++i) {
+    FastHandle* info = new FastHandle(fd_, &reqs[i], &reqs[i].result, ctx);
+    info->cb = nullptr;
+    fastfs_random_read(info);
+  }
+  return IOStatus::OK();
 }
 
 IOStatus FastRandomAccessFile::ReadAsync(
