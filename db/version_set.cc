@@ -2790,6 +2790,7 @@ void Version::MultiGet(const ReadOptions& read_options, MultiGetRange* range,
   }
 }
 
+#ifdef USE_COROUTINES
 folly::coro::Task<void> Version::MultiGetCoroutine(
     const ReadOptions& read_options, MultiGetRange* range,
     ReadCallback* callback) {
@@ -3039,7 +3040,6 @@ folly::coro::Task<void> Version::MultiGetCoroutine(
   co_return;
 }
 
-#ifdef USE_COROUTINES
 Status Version::ProcessBatch(
     const ReadOptions& read_options, FilePickerMultiGet* batch,
     std::vector<folly::coro::Task<Status>>& mget_tasks,

@@ -21,7 +21,7 @@ volatile bool g_fastfs_start_failure = false;
 
 class ThreadCtx {
 public:
-  const char* path;
+  std::string path;
   void* privateData;
   int errCode;
   volatile int seqNo;
@@ -30,7 +30,7 @@ public:
 };
 thread_local ThreadCtx threadCtx;
 
-static FastHandle* allocIOHandle() {
+FastHandle* allocIOHandle() {
   FastHandle* handle = g_handles_head;
   if (g_handles_head) {
     g_handles_head = g_handles_head->next;
@@ -38,7 +38,7 @@ static FastHandle* allocIOHandle() {
   return handle;
 }
 
-static void freeIOHandle(FastHandle* handle) {
+void freeIOHandle(FastHandle* handle) {
   handle->next = g_handles_head;
   g_handles_head = handle;
 }
@@ -231,6 +231,7 @@ static void random_read_complete(void* arg, int code) {
     info->req_->status = IOStatus::OK();
     *(info->result_) = Slice(readCtx->read_buff, readCtx->count);
   }
+#if USE_COROUTINES
   if (info->cb_arg) { // async read case
     if (info->cb) {
       info->cb(*info->req_, info->cb_arg);
@@ -242,6 +243,7 @@ static void random_read_complete(void* arg, int code) {
     freeIOHandle(info);
     return;
   }
+#endif  // USE_COROUTINES
   g_fastfs->freeFsOp(info->opCtx_);
   __sync_synchronize();
   info->done_ = true;
@@ -888,7 +890,7 @@ private:
   template<typename Func, typename... Args>
   inline IOStatus fastfsOp(Func func, const std::string& path, void* privateData) {
     int seqNo = threadCtx.seqNo;
-    threadCtx.path = path.data();
+    threadCtx.path = path;
     threadCtx.privateData = privateData;
     spdk_thread_send_msg(g_app_thread, func, &threadCtx);
     while (threadCtx.seqNo == seqNo);
@@ -943,6 +945,8 @@ public:
     struct spdk_app_opts* opts = new struct spdk_app_opts;
     spdk_app_opts_init(opts, sizeof(*opts));
     opts->name = "rocksdb";
+    opts->rpc_addr = NULL;
+    opts->hugepage_single_segments = 1;
     opts->json_config_file = conf_.c_str();
     opts->shutdown_cb = rocksdb_shutdown; // trigger by app_start_shutdown
     // opts->tpoint_group_mask = "0x80";

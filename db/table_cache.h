@@ -244,6 +244,7 @@ class TableCache {
   }
 
  private:
+  friend class Version;
   // Build a table reader
   Status GetTableReader(const ReadOptions& ro, const FileOptions& file_options,
                         const InternalKeyComparator& internal_comparator,

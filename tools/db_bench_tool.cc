@@ -102,6 +102,15 @@
 #include <io.h>  // open/close
 #endif
 
+#if USE_COROUTINES
+#define WITHOUT_COROUTINES
+#include "tools/test_sync_and_async.h"
+#undef WITHOUT_COROUTINES
+#define WITH_COROUTINES
+#include "tools/test_sync_and_async.h"
+#undef WITH_COROUTINES
+#endif  // USE_COROUTINES
+
 using GFLAGS_NAMESPACE::ParseCommandLineFlags;
 using GFLAGS_NAMESPACE::RegisterFlagValidator;
 using GFLAGS_NAMESPACE::SetUsageMessage;
@@ -130,7 +139,10 @@ DEFINE_string(
     "compact1,"
     "waitforcompaction,"
     "multireadrandom,"
+#if USE_COROUTINES
+    "corobench,"
     "multireadasync,"
+#endif  // USE_COROUTINES
     "mixgraph,"
     "readseq,"
     "readtorowcache,"
@@ -2741,6 +2753,23 @@ class Duration {
 
 class Benchmark;
 
+#if USE_COROUTINES
+class CoroBenchContext {
+public:
+  ThreadState* thread;
+  Duration duration;
+  sem_t sem;
+public:
+  CoroBenchContext(
+      ThreadState* _thread, uint64_t max_seconds, int64_t max_ops)
+      : thread(_thread), duration(max_seconds, max_ops) {
+    sem_init(&sem, 0, 0);
+  }
+  ~CoroBenchContext() {
+    sem_destroy(&sem);
+  }
+};
+
 class MultiReadRandomContext {
 public:
   int64_t batch;
@@ -2766,6 +2795,21 @@ public:
 };
 
 void multiread_complete(MultiGetAsyncContext* context, int code);
+
+void coro_complete(CoroBenchContext* context) {
+  context->thread->stats.FinishedOps(nullptr, nullptr, 1, kOthers);
+  if (!context->duration.Done(1)) {
+    rocksdb::method0Coroutine().scheduleOn(FLAGS_env->GetTaskExecutor()).start(
+       [context](folly::Try<int> /*result*/) {
+         coro_complete(context);
+       }
+    );
+  } else {
+    sem_post(&context->sem);
+    delete context;
+  }
+}
+#endif  // USE_COROUTINES
 
 class Benchmark {
  private:
@@ -3647,11 +3691,17 @@ class Benchmark {
         fprintf(stderr, "entries_per_batch = %" PRIi64 "\n",
                 entries_per_batch_);
         method = &Benchmark::MultiReadRandom;
-      } else if (name == "multireadasync") {
+      }
+#if USE_COROUTINES
+      else if (name == "multireadasync") {
         fprintf(stderr, "entries_per_batch = %" PRIi64 "\n",
                 entries_per_batch_);
         method = &Benchmark::MultiReadRandomAsync;
-      } else if (name == "multireadwhilewriting") {
+      } else if (name == "corobench") {
+        method = &Benchmark::CoroBench;
+      }
+#endif  // USE_COROUTINES
+      else if (name == "multireadwhilewriting") {
         fprintf(stderr, "entries_per_batch = %" PRIi64 "\n",
                 entries_per_batch_);
         num_threads++;
@@ -6248,6 +6298,17 @@ class Benchmark {
     thread->stats.AddMessage(msg);
   }
 
+#if USE_COROUTINES
+  void CoroBench(ThreadState* thread) {
+    CoroBenchContext* context = new CoroBenchContext(thread, FLAGS_duration, reads_);
+    rocksdb::method0Coroutine().scheduleOn(FLAGS_env->GetTaskExecutor()).start(
+        [context](folly::Try<int> /*result*/) {
+          coro_complete(context);
+        }
+    );
+    sem_wait(&context->sem);
+  }
+
   void MultiReadRandomAsync(ThreadState* thread) {
     MultiGetAsyncContext* context = new MultiGetAsyncContext(read_options_);
 
@@ -6268,6 +6329,7 @@ class Benchmark {
     db->MultiGetAsync(*context);
     sem_wait(&randomCtx->sem);
   }
+#endif  // USE_COROUTINES
 
   // Calls MultiGet over a list of keys from a random distribution.
   // Returns the total number of keys found.
@@ -8715,6 +8777,7 @@ class Benchmark {
   }
 };
 
+#if USE_COROUTINES
 void multiread_complete(MultiGetAsyncContext* context, int code) {
   MultiReadRandomContext* randomCtx =
       reinterpret_cast<MultiReadRandomContext*>(context->privateData);
@@ -8759,6 +8822,7 @@ void multiread_complete(MultiGetAsyncContext* context, int code) {
     delete context;
   }
 }
+#endif  // USE_COROUTINES
 
 int db_bench_tool(int argc, char** argv, ToolHooks& hooks) {
   ROCKSDB_NAMESPACE::port::InstallStackTraceHandler();

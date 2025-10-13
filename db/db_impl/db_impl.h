@@ -307,41 +307,7 @@ class DBImpl : public DB {
       autovector<KeyContext*, MultiGetContext::MAX_BATCH_SIZE>* sorted_keys);
 
 #if USE_COROUTINES
-  folly::coro::Task<void> MultiGetTask(MultiGetAsyncContext& context) {
-    size_t num_keys = context.keys.size();
-    std::vector<ColumnFamilyHandle*> column_families(num_keys, DefaultColumnFamily());
-    context.status.resize(num_keys);
-    context.values.resize(num_keys);
-    std::vector<PinnableSlice> pin_values(num_keys);
-
-    if (context.options.io_activity != Env::IOActivity::kUnknown &&
-        context.options.io_activity != Env::IOActivity::kMultiGet) {
-      Status s = Status::InvalidArgument(
-          "Can only call MultiGet with `ReadOptions::io_activity` is "
-          "`Env::IOActivity::kUnknown` or `Env::IOActivity::kMultiGet`");
-      for (size_t i = 0; i < num_keys; ++i) {
-        if (context.status[i].ok()) {
-          context.status[i] = s;
-        }
-      }
-      co_return;
-    }
-    if (context.options.io_activity == Env::IOActivity::kUnknown) {
-      context.options.io_activity = Env::IOActivity::kMultiGet;
-    }
-    co_await MultiGetCommonCoroutine(context.options, num_keys,
-        const_cast<ColumnFamilyHandle**>(column_families.data()),
-        context.keys.data(), pin_values.data(), nullptr /*columns*/,
-        nullptr /*timestamps*/, context.status.data(), false /*sorted_input=*/);
-
-    for (size_t i = 0; i < num_keys; ++i) {
-      if (context.status[i].ok()) {
-        context.values[i].assign(pin_values[i].data(), pin_values[i].size());
-      }
-    }
-    co_return;
-  }
-
+  folly::coro::Task<void> MultiGetTask(MultiGetAsyncContext& context);
   void MultiGetAsync(MultiGetAsyncContext& context) override;
 #endif  // USE_COROUTINES
 
@@ -2664,12 +2630,11 @@ class DBImpl : public DB {
                       PinnableWideColumns* columns, std::string* timestamps,
                       Status* statuses, bool sorted_input);
 
-  DECLARE_SYNC_AND_ASYNC(void, MultiGetCommon,
-      const ReadOptions& options, const size_t num_keys,
-      ColumnFamilyHandle** column_families, const Slice* keys,
-      PinnableSlice* values, PinnableWideColumns* columns,
-      std::string* timestamps, Status* statuses,
-      bool sorted_input);
+  void MultiGetCommon(const ReadOptions& options, const size_t num_keys,
+                      ColumnFamilyHandle** column_families, const Slice* keys,
+                      PinnableSlice* values, PinnableWideColumns* columns,
+                      std::string* timestamps, Status* statuses,
+                      bool sorted_input);
 
   // A structure to hold the information required to process MultiGet of keys
   // belonging to one column family. For a multi column family MultiGet, there
@@ -2744,7 +2709,7 @@ class DBImpl : public DB {
   // to have acquired the SuperVersion and pass in a snapshot sequence number
   // in order to construct the LookupKeys. The start_key and num_keys specify
   // the range of keys in the sorted_keys vector for a single column family.
-  DECLARE_SYNC_AND_ASYNC(Status, MultiGetImpl,
+  Status MultiGetImpl(
       const ReadOptions& read_options, size_t start_key, size_t num_keys,
       autovector<KeyContext*, MultiGetContext::MAX_BATCH_SIZE>* sorted_keys,
       SuperVersion* sv, SequenceNumber snap_seqnum, ReadCallback* callback);
